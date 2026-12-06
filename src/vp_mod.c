@@ -6,9 +6,17 @@
 #include <string.h>
 #include <stdlib.h>
 
-#ifdef _WIN32
+#if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <limits.h>
+#elif defined(__wasm__)
+/* nothing */
+#else
+#include <unistd.h>
+#include <limits.h>
 #endif
 
 #include "vp_mod.h"
@@ -63,12 +71,43 @@ static bool readable(const char* filename)
 
 static const char* mod_execdir(char* buf, size_t buflen)
 {
-    if(!GetModuleFileNameA(NULL, buf, (DWORD)buflen))
+    char* sep;
+
+#if defined(_WIN32)
+    DWORD n = GetModuleFileNameA(NULL, buf, (DWORD)buflen);
+    if(n == 0 || n >= (DWORD)buflen)
         return NULL;
-    char* sep = strrchr(buf, '\\');
+    sep = strrchr(buf, '\\');
+    {
+        /* Also handle forward slashes in the path */
+        char* fwd = strrchr(buf, '/');
+        if(fwd > sep) sep = fwd;
+    }
+#elif defined(__APPLE__)
+    char raw[PATH_MAX];
+    uint32_t size = (uint32_t)sizeof(raw);
+    if(_NSGetExecutablePath(raw, &size) != 0)
+        return NULL;
+    if(!realpath(raw, buf))   /* resolve symlinks and "../" segments */
+        return NULL;
+    sep = strrchr(buf, '/');
+#elif defined(__linux__)
+    ssize_t n = readlink("/proc/self/exe", buf, buflen - 1);
+    if(n <= 0)
+        return NULL;
+    buf[n] = '\0';
+    sep = strrchr(buf, '/');
+#else
+    /* Unsupported platform: caller falls back to cwd-only resolution */
+    (void)buf; (void)buflen;
+    return NULL;
+#endif
+
+#if !defined(__APPLE__) || defined(_WIN32) || 1
     if(sep)
         *sep = '\0';
     return buf;
+#endif
 }
 
 Module* vp_mod_enter(Module* mod)
