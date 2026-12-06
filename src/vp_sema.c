@@ -297,130 +297,45 @@ static Type* sym_aggr_complete(Str* name, Type* ty, Aggregate* agr)
 
 /* -- Constant folding ---------------------------------------------- */
 
-/* Fold unary operator to i64 */
-static int64_t fold_unary_i64(ExprKind op, int64_t val)
+static bool fold_ty(Type* ty, FoldTy* out)
 {
-    switch(op)
+    switch(ty->kind)
     {
-        case EX_NEG: return -val;
-        case EX_BNOT: return ~val;
-        case EX_NOT: return !val;
-        default:
-            vp_assertX(0, "?");
-            break;
+    case TY_bool:   *out = FOLD_BOOL; return true;
+    case TY_int8:   *out = FOLD_I8;   return true;
+    case TY_int16:  *out = FOLD_I16;  return true;
+    case TY_int32:  *out = FOLD_I32;  return true;
+    case TY_int64:
+    case TY_isize:  *out = FOLD_I64;  return true;
+    case TY_uint8:  *out = FOLD_U8;   return true;
+    case TY_uint16: *out = FOLD_U16;  return true;
+    case TY_uint32: *out = FOLD_U32;  return true;
+    case TY_uint64:
+    case TY_usize:  *out = FOLD_U64;  return true;
+    case TY_float32: *out = FOLD_F32; return true;
+    case TY_float64: *out = FOLD_F64; return true;
+    default: return false;
     }
-    return 0;
 }
 
-/* Fold unary operator to u64 */
-static uint64_t fold_unary_u64(ExprKind op, uint64_t val)
+static void fold_report(SrcLoc loc, FoldRes r, const char* opname, Type* ty)
 {
-    switch(op)
+    switch(r)
     {
-        case EX_NEG: return -val;
-        case EX_BNOT: return ~val;
-        case EX_NOT: return !val;
-        default:
-            vp_assertX(0, "?");
-            break;
+    case FOLD_OK: break;
+    case FOLD_OVERFLOW:
+        vp_err_error(loc, "constant overflow in '%s' for type '%s'", opname, type_str(ty));
+        break;
+    case FOLD_DIV0:
+        vp_err_error(loc, "division by zero in constant expression");
+        break;
+    case FOLD_SHIFT:
+        vp_err_error(loc, "invalid shift count in constant expression");
+        break;
+    case FOLD_INVALID:
+        vp_err_error(loc, "cannot apply '%s' to type '%s'", opname, type_str(ty));
+        break;
     }
-    return 0;
-}
-
-/* Fold unary operator to float (double) */
-static double fold_unary_f(ExprKind op, double val)
-{
-    switch(op)
-    {
-        case EX_NEG: return -val;
-        case EX_NOT: return !val;
-        default:
-            vp_assertX(0, "?");
-            break;
-    }
-    return 0;
-}
-
-/* Fold binary operator to i64 */
-static int64_t fold_binop_i64(ExprKind op, int64_t l, int64_t r)
-{
-    switch(op)
-    {
-        case EX_ADD: return l + r;
-        case EX_SUB: return l - r;
-        case EX_MUL: return l * r;
-        case EX_DIV: return r != 0 ? l / r : 0;
-        case EX_MOD: return r != 0 ? l % r : 0;
-        case EX_BAND: return l & r;
-        case EX_BOR: return l | r;
-        case EX_BXOR: return l ^ r;
-        case EX_LSHIFT: return l << r;
-        case EX_RSHIFT: return l >> r;
-        case EX_EQ: return l == r;
-        case EX_NOTEQ: return l != r;
-        case EX_LT: return l < r;
-        case EX_LE: return l <= r;
-        case EX_GT: return l > r;
-        case EX_GE: return l >= r;
-        case EX_AND: return l && r;
-        case EX_OR: return l || r;
-        default:
-            vp_assertX(0, "?");
-            break;
-    }
-    return 0;
-}
-
-/* Fold binary operator to u64 */
-static uint64_t fold_binop_u64(ExprKind op, uint64_t l, uint64_t r)
-{
-    switch(op)
-    {
-        case EX_ADD: return l + r;
-        case EX_SUB: return l - r;
-        case EX_MUL: return l * r;
-        case EX_DIV: return r != 0 ? l / r : 0;
-        case EX_MOD: return r != 0 ? l % r : 0;
-        case EX_BAND: return l & r;
-        case EX_BOR: return l | r;
-        case EX_BXOR: return l ^ r;
-        case EX_LSHIFT: return l << r;
-        case EX_RSHIFT: return l >> r;
-        case EX_EQ: return l == r;
-        case EX_NOTEQ: return l != r;
-        case EX_LT: return l < r;
-        case EX_LE: return l <= r;
-        case EX_GT: return l > r;
-        case EX_GE: return l >= r;
-        case EX_AND: return l && r;
-        case EX_OR: return l || r;
-        default:
-            vp_assertX(0, "?");
-            break;
-    }
-    return 0;
-}
-
-/* Fold binary operator to float (double) */
-static double fold_binop_f(ExprKind op, double l, double r)
-{
-    switch(op)
-    {
-        case EX_ADD: return l + r;
-        case EX_SUB: return l - r;
-        case EX_MUL: return l * r;
-        case EX_DIV: return r == 0 ? 0 : l / r;
-        case EX_EQ: return l == r;
-        case EX_NOTEQ: return l != r;
-        case EX_LT: return l < r;
-        case EX_LE: return l <= r;
-        case EX_GT: return l > r;
-        case EX_GE: return l >= r;
-        default:
-            vp_assertX(0, "%s", ast_binname(op));
-            break;
-    }
-    return 0;
 }
 
 /* -- Operand types ------------------------------------------------- */
@@ -471,55 +386,6 @@ static Operand opr_decay(Operand opr)
     return opr;
 }
 
-#define CASE(k, t) \
-    case k: \
-        switch(ty->kind) \
-        { \
-        case TY_bool: \
-            opr->val.b = (bool)opr->val.b; \
-            break; \
-        case TY_uint8: \
-            opr->val.u8 = (uint8_t)opr->val.t; \
-            break; \
-        case TY_int8: \
-            opr->val.i8 = (int8_t)opr->val.t; \
-            break; \
-        case TY_uint16: \
-            opr->val.u16 = (uint16_t)opr->val.t; \
-            break; \
-        case TY_int16: \
-            opr->val.i16 = (int16_t)opr->val.t; \
-            break; \
-        case TY_uint32: \
-            opr->val.u32 = (uint32_t)opr->val.t; \
-            break; \
-        case TY_int32: \
-            opr->val.i32 = (int32_t)opr->val.t; \
-            break; \
-        case TY_uint64: \
-            opr->val.u64 = (uint64_t)opr->val.t; \
-            break; \
-        case TY_isize: \
-            opr->val.u64 = (int64_t)opr->val.t; \
-            break; \
-        case TY_usize: \
-            opr->val.u64 = (uint64_t)opr->val.t; \
-            break; \
-        case TY_int64: \
-            opr->val.i64 = (int64_t)opr->val.t; \
-            break; \
-        case TY_float32: \
-            opr->val.f32 = (float)opr->val.t; \
-            break; \
-        case TY_float64: \
-            opr->val.f64 = (double)opr->val.t; \
-            break; \
-        default: \
-            opr->flags &= ~OPR_CONST; \
-            break; \
-        } \
-        break;
-
 /* Explicit operand type casting */
 static bool opr_cast(Operand* opr, Type* ty)
 {
@@ -531,32 +397,19 @@ static bool opr_cast(Operand* opr, Type* ty)
 
     if(opr_isconst(*opr))
     {
-        switch(opr->ty->kind)
+        FoldTy from, to;
+        if(fold_ty(opr->ty, &from) && fold_ty(ty, &to))
         {
-        CASE(TY_bool, b)
-        CASE(TY_uint8, u8)
-        CASE(TY_int8, i8)
-        CASE(TY_uint16, u16)
-        CASE(TY_int16, i16)
-        CASE(TY_uint32, u32)
-        CASE(TY_int32, i32)
-        CASE(TY_uint64, u64)
-        CASE(TY_int64, i64)
-        CASE(TY_usize, u64)
-        CASE(TY_isize, i64)
-        CASE(TY_float32, f32)
-        CASE(TY_float64, f64)
-        default:
-            opr->flags &= ~OPR_CONST;
-            break;
+            SrcLoc loc = {.line = 67, .name = "TODO"};
+            fold_report(loc, vp_fold_cast(from, to, opr->val, &opr->val), "cast", ty);
         }
+        else
+            opr->flags &= ~OPR_CONST;
     }
     opr->convty = opr->ty;
     opr->ty = ty;
     return true;
 }
-
-#undef CASE
 
 /* Implicit conversions require to be wrapped into a cast */
 static void opr_foldcast(Operand opr, Type* ty, Expr** e)
@@ -649,165 +502,28 @@ static Val val_fromtype(SrcLoc loc, Type* ret, uint64_t u64)
     return val;
 }
 
-#define CHECKOVF(op, castty, tt) \
-    if(op == EX_ADD) \
-    { \
-        castty res; \
-        of = __builtin_add_overflow((castty)lval.tt, (castty)rval.tt, &res); \
-    } \
-    else if(op == EX_SUB) \
-    { \
-        castty res; \
-        of = __builtin_sub_overflow((castty)lval.tt, (castty)rval.tt, &res); \
-    } \
-    else if(op == EX_MUL) \
-    { \
-        castty res; \
-        of = __builtin_mul_overflow((castty)lval.tt, (castty)rval.tt, &res); \
-    }
-
-/* Detect binary operator overflow */
-static void val_binop_overflow(SrcLoc loc, ExprKind op, Type* ty, Val lval, Val rval)
-{
-    bool of = false;
-    switch(ty->kind)
-    {
-        case TY_uint8:
-            CHECKOVF(op, uint8_t, u8)
-            break;
-        case TY_int8:
-            CHECKOVF(op, int8_t, i8)
-            break;
-        case TY_uint16:
-            CHECKOVF(op, uint16_t, u16)
-            break;
-        case TY_int16:
-            CHECKOVF(op, int16_t, i16)
-            break;
-        case TY_uint32:
-            CHECKOVF(op, uint32_t, u32)
-            break;
-        case TY_int32:
-            CHECKOVF(op, int32_t, i32)
-            break;
-        case TY_uint64:
-            CHECKOVF(op, uint64_t, u64)
-            break;
-        case TY_int64:
-            CHECKOVF(op, int64_t, i64)
-            break;
-        case TY_usize:
-            CHECKOVF(op, uint64_t, u64)
-            break;
-        case TY_isize:
-            CHECKOVF(op, int64_t, i64)
-            break;
-        default:
-            vp_assertX(0, "not an int");
-            break;
-    }
-    if ((op == EX_DIV || op == EX_MOD) &&
-    ty_issigned(ty) &&
-    ((ty->kind == TY_int32 && lval.i32 == INT32_MIN && rval.i32 == -1) ||
-     (ty->kind == TY_int64 && lval.i64 == INT64_MIN && rval.i64 == -1)))
-    {
-        of = true;
-    }
-    if((op == EX_LSHIFT || op == EX_RSHIFT) && rval.u64 >= (vp_type_sizeof(ty) * 8))
-    {
-        of = true;
-    }
-    if(of)
-    {
-        vp_err_error(loc, "arithmetic operation overflow of '%s'", ast_binname(op));
-    }
-}
-
-#undef CHECKOVF
-
-/* Value unary operator folding */
+/* Value of unary operator folding */
 static Val val_unary(Expr* e, Type* ty, Val val)
 {
-    ExprKind op = e->kind;
-    Operand res = opr_const(ty, val);
-    opr_cast(&res, ty);
-    if(ty_isbool(ty))
-    {
-        vp_assertX(e->kind == EX_NOT, "fold ! bool");
-        res.val.b = !res.val.b;
-    }
-    else if(ty_isunsigned(ty))
-    {
-        if(op == EX_NEG)
-        {
-            vp_err_error(e->loc, "cannot apply '-' to type '%s'", type_str(ty));
-        }
-        res.val.u64 = fold_unary_u64(op, res.val.u64);
-    }
-    else if(ty_issigned(ty))
-    {
-        res.val.i64 = fold_unary_i64(op, res.val.i64);
-    }
-    else if(ty_isflo(ty))
-    {
-        if(ty->kind == TY_float64)
-        {
-            res.val.f64 = fold_unary_f(op, res.val.f64);
-        }
-        else
-        {
-            vp_assertX(ty->kind == TY_float32, "float");
-            res.val.f32 = fold_unary_f(op, res.val.f32);
-        }
-    }
-    else
-    {
-        vp_assertX(0, "unknown type to fold");
-    }
-    opr_cast(&res, ty);
-    return res.val;
+    FoldTy ft;
+    bool ok = fold_ty(ty, &ft);
+    vp_assertX(ok, "unknown type to fold");
+    vp_assertX(e->kind >= EX_NEG && e->kind <= EX_NOT, "not a foldable unary");
+    Val out;
+    fold_report(e->loc, vp_fold_un(fold_fromex_un(e->kind), ft, val, &out), ast_unaryname(e->kind), ty);
+    return out;
 }
 
 /* Value of binary operator folding */
 static Val val_binop(SrcLoc loc, ExprKind op, Type* ty, Val lval, Val rval)
 {
-    Operand lop = opr_const(ty, lval);
-    Operand rop = opr_const(ty, rval);
-    Operand res;
-    opr_cast(&lop, ty);
-    opr_cast(&rop, ty);
-    if(ty_isunsigned(ty))
-    {
-        val_binop_overflow(loc, op, ty, lop.val, rop.val);
-        uint64_t u64 = fold_binop_u64(op, lop.val.u64, rop.val.u64);
-        res = opr_const(ty, (Val){.u64 = u64});
-    }
-    else if(ty_issigned(ty))
-    {
-        val_binop_overflow(loc, op, ty, lop.val, rop.val);
-        int64_t i64 = fold_binop_i64(op, lop.val.i64, rop.val.i64);
-        res = opr_const(ty, (Val){.i64 = i64});
-    }
-    else if(ty_isflo(ty))
-    {
-        if(ty->kind == TY_float64)
-        {
-            double d = fold_binop_f(op, lop.val.f64, rop.val.f64);
-            res = opr_const(ty, (Val){.f64 = d});
-        }
-        else
-        {
-            vp_assertX(ty->kind == TY_float32, "float");
-            float f = fold_binop_f(op, lop.val.f32, rop.val.f32);
-            res = opr_const(ty, (Val){.f32 = f});
-        }
-    }
-    else
-    {
-        vp_assertX(0, "unknown type to fold");
-    }
-    opr_cast(&res, ty);
-    return res.val;
+    FoldTy ft;
+    bool ok = fold_ty(ty, &ft);
+    vp_assertX(ok, "unknown type to fold");
+    vp_assertX(op >= EX_ADD && op <= EX_OR, "not a foldable binop");
+    Val out;
+    fold_report(loc, vp_fold_bin(fold_fromex(op), ft, lval, rval, &out), ast_binname(op), ty);
+    return out;
 }
 
 /* Apply constant folding to the AST */
@@ -833,28 +549,9 @@ static void opr_fold(SrcLoc loc, Expr** e, Operand opr)
         }
         else if(ty_isint(ty))
         {
-            if(ty_issigned(ty))
-            {
-                int64_t i64 = 0;
-                switch(ty->kind)
-                {
-                case TY_int8: i64 = opr.val.i8; break;
-                //case TY_uint16: i64 = opr.val.u16; break;
-                case TY_int16: i64 = opr.val.i16; break;
-                //case TY_uint32: i64 = opr.val.u32; break;
-                case TY_int32: i64 = opr.val.i32; break;
-                //case TY_uint64: i64 = opr.val.u64; break;
-                case TY_isize: i64 = opr.val.u64; break;
-                //case TY_usize: i64 = opr.val.u64; break;
-                case TY_int64: i64 = opr.val.i64; break;
-                default: vp_assertX(0, "?"); break;
-                }
-                *e = vp_expr_ilit(loc, i64);
-            }
-            else
-            {
-                *e = vp_expr_ulit(loc, opr.val.u64);
-            }
+            /* Values are canonical (sign/zero-extended), no per-width switch */
+            *e = ty_issigned(ty) ? vp_expr_ilit(loc, opr.val.i64)
+                                    : vp_expr_ulit(loc, opr.val.u64);
         }
         else if(ty_isflo(ty))
         {

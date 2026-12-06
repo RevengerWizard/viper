@@ -12,6 +12,7 @@
 #include "vp_type.h"
 #include "vp_var.h"
 #include "vp_vec.h"
+#include "vp_fold.h"
 
 typedef enum TypeSpecKind
 {
@@ -512,6 +513,33 @@ VP_STATIC_ASSERT((COND_EQ - EX_EQ) == (COND_GT - EX_GT));
 /* EX_NEG..EX_BNOT must map to IR_NEG..IR_BNOT */
 VP_STATIC_ASSERT(EX_NEG == EX_UNARY);
 VP_STATIC_ASSERT((IR_NEG - EX_NEG) == (IR_BNOT - EX_BNOT));
+
+/* EX_ADD..EX_OR must map to FOLD_ADD..FOLD_LOR */
+VP_STATIC_ASSERT(FOLD_ADD == 0);
+VP_STATIC_ASSERT((EX_ADD - FOLD_ADD) == (EX_SUB - FOLD_SUB));
+VP_STATIC_ASSERT((EX_ADD - FOLD_ADD) == (EX_MUL - FOLD_MUL));
+VP_STATIC_ASSERT((EX_ADD - FOLD_ADD) == (EX_DIV - FOLD_DIV));
+VP_STATIC_ASSERT((EX_ADD - FOLD_ADD) == (EX_MOD - FOLD_MOD));
+VP_STATIC_ASSERT((EX_ADD - FOLD_ADD) == (EX_BAND - FOLD_BAND));
+VP_STATIC_ASSERT((EX_ADD - FOLD_ADD) == (EX_BOR - FOLD_BOR));
+VP_STATIC_ASSERT((EX_ADD - FOLD_ADD) == (EX_BXOR - FOLD_BXOR));
+VP_STATIC_ASSERT((EX_ADD - FOLD_ADD) == (EX_LSHIFT - FOLD_SHL));
+VP_STATIC_ASSERT((EX_ADD - FOLD_ADD) == (EX_RSHIFT - FOLD_SHR));
+VP_STATIC_ASSERT((EX_ADD - FOLD_ADD) == (EX_EQ - FOLD_EQ));
+VP_STATIC_ASSERT((EX_ADD - FOLD_ADD) == (EX_NOTEQ - FOLD_NE));
+VP_STATIC_ASSERT((EX_ADD - FOLD_ADD) == (EX_LT - FOLD_LT));
+VP_STATIC_ASSERT((EX_ADD - FOLD_ADD) == (EX_LE - FOLD_LE));
+VP_STATIC_ASSERT((EX_ADD - FOLD_ADD) == (EX_GE - FOLD_GE));
+VP_STATIC_ASSERT((EX_ADD - FOLD_ADD) == (EX_GT - FOLD_GT));
+VP_STATIC_ASSERT((EX_ADD - FOLD_ADD) == (EX_AND - FOLD_LAND));
+VP_STATIC_ASSERT((EX_ADD - FOLD_ADD) == (EX_OR - FOLD_LOR));
+
+/* EX_NEG..EX_NOT must map to FOLD_NEG..FOLD_LNOT */
+VP_STATIC_ASSERT((EX_NEG - FOLD_NEG) == (EX_BNOT - FOLD_BNOT));
+VP_STATIC_ASSERT((EX_NEG - FOLD_NEG) == (EX_NOT - FOLD_LNOT));
+
+#define fold_fromex(k) ((FoldOp)((k) - EX_ADD))                 /* EX_ADD..EX_OR */
+#define fold_fromex_un(k) ((FoldOp)(FOLD_NEG + ((k) - EX_NEG))) /* EX_NEG..EX_NOT */
 
 /* Expressions */
 Expr* vp_expr_binop(SrcLoc loc, ExprKind kind, Expr* lhs, Expr* rhs);

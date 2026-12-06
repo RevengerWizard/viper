@@ -12,6 +12,7 @@
 #include "vp_codegen.h"
 #include "vp_vec.h"
 #include "vp_regalloc.h"
+#include "vp_fold.h"
 
 /* Viper IR instructions */
 const char* const vp_ir_name[] = {
@@ -198,148 +199,71 @@ IR* vp_ir_asm(Inst* inst)
     return ir;
 }
 
-static VReg* ir_binop_fold(IrKind kind, VReg* src1, VReg* src2, VRSize vsize, uint8_t irflag)
-{
-    if((src2->flag & (VRF_FLO | VRF_CONST)) == VRF_CONST && src2->i64 == 0 &&
-        (kind == IR_DIV || kind == IR_MOD))
-    {
-        return NULL;
-    }
+/* -- Constant folding adapters ------------------------------------- */
 
-    if((src1->flag & (VRF_FLO | VRF_CONST)) == VRF_CONST)
+static FoldTy ir_foldty(VRSize vsize, uint8_t irflag, bool flo)
+{
+    FoldTy t;
+    if(flo)
     {
-        int64_t lval = src1->i64;
-        if((src2->flag & (VRF_FLO | VRF_CONST)) == VRF_CONST)
-        {
-            int64_t rval = src2->i64;
-            int64_t val = 0;
-            switch(kind)
-            {
-            case IR_ADD: val = lval + rval; break;
-            case IR_SUB: val = lval - rval; break;
-            case IR_MUL: val = lval * rval; break;
-            case IR_DIV:
-                if(irflag & IRF_UNSIGNED)
-                    val = (uint64_t)lval / (uint64_t)rval;
-                else
-                    val = lval / rval;
-                break;
-            case IR_MOD:
-                if(irflag & IRF_UNSIGNED)
-                    val = (uint64_t)lval % (uint64_t)rval;
-                else
-                    val = lval % rval;
-                break;
-            case IR_BAND: val = lval & rval; break;
-            case IR_BOR: val = lval | rval; break;
-            case IR_BXOR: val = lval ^ rval; break;
-            case IR_LSHIFT: val = lval << rval; break;
-            case IR_RSHIFT:
-                if(irflag & IRF_UNSIGNED)
-                    val = (uint64_t)lval >> rval;
-                else
-                    val = lval >> rval;
-                break;
-            default: vp_assertX(0, "?"); break;
-            }
-            return vp_vreg_ki(val, vsize);
-        }
-        else
-        {
-            switch(kind)
-            {
-            case IR_ADD:
-                if(lval == 0)
-                    return src2;  /* No effect */
-                break;
-            case IR_SUB:
-                if(lval == 0)
-                    return vp_ir_unary(IR_NEG, src2, src2->vsize, irflag);
-                break;
-            case IR_MUL:
-                switch(lval)
-                {
-                case 1: return src2;  /* No effect */
-                case 0: return src1;  /* 0 */
-                case -1:
-                    if(!(irflag & IRF_UNSIGNED))
-                        return vp_ir_unary(IR_NEG, src2, src2->vsize, irflag);  /* -src2 */
-                    break;
-                default: break;
-                }
-                break;
-            case IR_DIV:
-            case IR_MOD:
-                if(lval == 0)
-                    return src1;
-                break;
-            case IR_BAND:
-                if(lval == 0)
-                    return src1;  /* 0 */
-                break;
-            case IR_BOR:
-            case IR_BXOR:
-                if(lval == 0)
-                    return src2;  /* No effect */
-                break;
-            case IR_LSHIFT:
-            case IR_RSHIFT:
-                if(lval == 0)
-                    return src1;  /* 0 */
-                break;
-            default:
-                break;
-            }
-        }
+        t.bits = vsize == VRSize4 ? 32 : 64;
+        t.cls = FC_FLT;
     }
     else
     {
-        if((src2->flag & (VRF_FLO | VRF_CONST)) == VRF_CONST)
-        {
-            int64_t rval = src2->i64;
-            switch(kind)
-            {
-            case IR_ADD:
-            case IR_SUB:
-                if(rval == 0)
-                    return src1;  /* No effect */
-                break;
-            case IR_DIV:
-                if(rval == 0)
-                    return src1;  /* Detect zero division */
-                /* Fallthrough */
-            case IR_MUL:
-                switch(rval)
-                {
-                case 1: return src1;  /* No effect */
-                case 0: return src2;  /* 0 */
-                case -1:
-                    if(!(irflag & IRF_UNSIGNED))
-                        return vp_ir_unary(IR_NEG, src1, src1->vsize, irflag);  /* -src1 */
-                    break;
-                default: break;
-                }
-                break;
-            case IR_BAND:
-                if(rval == 0)
-                    return src2;  /* 0 */
-                break;
-            case IR_BOR:
-            case IR_BXOR:
-                if(rval == 0)
-                    return src1;  /* No effect */
-                break;
-            case IR_LSHIFT:
-            case IR_RSHIFT:
-                if(src2->i64 == 0)
-                    return src1;  /* no effect */
-                break;
-            default:
-                break;
-            }
-        }
+        t.bits = (uint8_t)(8 << vsize);  /* VRSize1..8 -> 8..64 bits */
+        t.cls = (irflag & IRF_UNSIGNED) ? FC_UINT : FC_SINT;
     }
-    return NULL;
+    return t;
+}
+
+static Val ir_constval(VReg* v)
+{
+    Val r;
+    r.u64 = 0;
+    if(v->flag & VRF_FLO)
+        r.f64 = v->n;   /* float32 constants are kept as double */
+    else
+        r.i64 = v->i64;
+    return r;
+}
+
+static VReg* ir_constvreg(FoldTy t, VRSize vsize, Val v)
+{
+    if(t.cls == FC_FLT)
+        return vp_vreg_kf(t.bits == 32 ? (double)v.f32 : v.f64, vsize); /* your float-const ctor */
+    return vp_vreg_ki(v.i64, vsize);
+}
+
+static VReg* ir_binop_fold(IrKind kind, VReg* src1, VReg* src2, VRSize vsize, uint8_t irflag)
+{
+    if(kind < IR_ADD || kind > IR_RSHIFT)
+        return NULL;
+
+    FoldOp op = fold_fromir(kind);
+    FoldTy t = ir_foldty(vsize, irflag, (src1->flag & VRF_FLO) != 0);
+    bool c1 = vrf_const(src1), c2 = vrf_const(src2);
+    Val v1 = c1 ? ir_constval(src1) : (Val){0};
+    Val v2 = c2 ? ir_constval(src2) : (Val){0};
+
+    if(c1 && c2)
+    {
+        Val r;
+        /* Overflow, div by zero, bad shift: leave it to runtime */
+        if(vp_fold_bin(op, t, v1, v2, &r) != FOLD_OK)
+            return NULL;
+        return ir_constvreg(t, vsize, r);
+    }
+
+    switch(vp_fold_identity(op, t, c1, v1, c2, v2))
+    {
+    case FOLD_ID_LHS: return src1;
+    case FOLD_ID_RHS: return src2;
+    case FOLD_ID_ZERO: return ir_constvreg(t, vsize, (Val){0});
+    case FOLD_ID_NEG_LHS: return vp_ir_unary(IR_NEG, src1, src1->vsize, irflag);
+    case FOLD_ID_NEG_RHS: return vp_ir_unary(IR_NEG, src2, src2->vsize, irflag);
+    default: return NULL;
+    }
 }
 
 VReg* vp_ir_binop(IrKind kind, VReg* src1, VReg* src2, VRSize vsize, uint8_t irflag)

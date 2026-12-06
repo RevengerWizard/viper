@@ -9,6 +9,7 @@
 #include "vp_str.h"
 #include "vp_type.h"
 #include "vp_vec.h"
+#include "vp_fold.h"
 
 /* Frame offset */
 typedef struct FrameInfo
@@ -242,6 +243,31 @@ typedef struct BB
 } BB;
 
 extern const char* const vp_ir_name[];
+
+/* IR_ADD..IR_RSHIFT must map to FOLD_ADD..FOLD_SHR */
+VP_STATIC_ASSERT((IR_ADD - FOLD_ADD) == (IR_SUB - FOLD_SUB));
+VP_STATIC_ASSERT((IR_ADD - FOLD_ADD) == (IR_MUL - FOLD_MUL));
+VP_STATIC_ASSERT((IR_ADD - FOLD_ADD) == (IR_DIV - FOLD_DIV));
+VP_STATIC_ASSERT((IR_ADD - FOLD_ADD) == (IR_MOD - FOLD_MOD));
+VP_STATIC_ASSERT((IR_ADD - FOLD_ADD) == (IR_BAND - FOLD_BAND));
+VP_STATIC_ASSERT((IR_ADD - FOLD_ADD) == (IR_BOR - FOLD_BOR));
+VP_STATIC_ASSERT((IR_ADD - FOLD_ADD) == (IR_BXOR - FOLD_BXOR));
+VP_STATIC_ASSERT((IR_ADD - FOLD_ADD) == (IR_LSHIFT - FOLD_SHL));
+VP_STATIC_ASSERT((IR_ADD - FOLD_ADD) == (IR_RSHIFT - FOLD_SHR));
+
+/* IR_NEG..IR_BNOT must map to FOLD_NEG..FOLD_BNOT */
+VP_STATIC_ASSERT((IR_NEG - FOLD_NEG) == (IR_BNOT - FOLD_BNOT));
+
+/* COND_EQ..COND_GT must map to FOLD_EQ..FOLD_GT */
+VP_STATIC_ASSERT((COND_EQ - FOLD_EQ) == (COND_NEQ - FOLD_NE));
+VP_STATIC_ASSERT((COND_EQ - FOLD_EQ) == (COND_LT - FOLD_LT));
+VP_STATIC_ASSERT((COND_EQ - FOLD_EQ) == (COND_LE - FOLD_LE));
+VP_STATIC_ASSERT((COND_EQ - FOLD_EQ) == (COND_GE - FOLD_GE));
+VP_STATIC_ASSERT((COND_EQ - FOLD_EQ) == (COND_GT - FOLD_GT));
+
+#define fold_fromir(k) ((FoldOp)((k) - IR_ADD))                  /* IR_ADD..IR_RSHIFT */
+#define fold_fromir_un(k) ((FoldOp)(FOLD_NEG + ((k) - IR_NEG)))  /* IR_NEG..IR_BNOT */
+#define fold_fromcond(c) ((FoldOp)(FOLD_EQ + (((c) & COND_MASK) - COND_EQ)))
 
 /* IR instructions */
 IR* vp_ir_bofs(FrameInfo* fi);
