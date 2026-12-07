@@ -107,18 +107,18 @@ let fragment_shader_src : const uint8* =
 fn print_shader_error(shader : GLuint) : void
 {
     var errorLog : uint8[512];
-    glGetShaderInfoLog(shader, 512, nil, errorLog);
+    glGetShaderInfoLog(shader, 512, nil, ptrcast(uint8*, errorLog));
     print("Shader compilation error: ");
-    io::write(io::stdout, errorLog, 512, nil);
+    io::write(io::stdout, ptrcast(uint8*, errorLog), 512, nil);
     print("\n");
 }
 
 fn print_program_error(program : GLuint) : void
 {
     var errorLog : uint8[512];
-    glGetProgramInfoLog(program, 512, nil, errorLog);
+    glGetProgramInfoLog(program, 512, nil, ptrcast(uint8*, errorLog));
     print("Program linking error: ");
-    io::write(io::stdout, errorLog, 512, nil);
+    io::write(io::stdout, ptrcast(uint8*, errorLog), 512, nil);
     print("\n");
 }
 
@@ -331,7 +331,7 @@ pub fn main() : int32
     glBindVertexArray(VAO);
 
     glBindBuffer(GL_ARRAY_BUFFER, VBO);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(typeof(vertices)), vertices, GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(typeof(vertices)), ptrcast(const void*, vertices), GL_STATIC_DRAW);
 
     /* Set up vertex attribute pointers */
     /* Position attribute */
