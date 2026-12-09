@@ -100,7 +100,7 @@ Scalar, incomplete, platform integer
 
 - boolean types: `bool`
 - integer types: `int8`, `uint8`, `int16`, `uint16`, `int32`, `uint32`, `int64`, `uint64`
-- platform integer types: `usize`, `isize`
+- platform integer types: `usize`, `isize`; their width is the pointer width of the target, between 32 and 64 bits; no implicit conversion may depend on the actual width
 - floating types: `float32`, `float64`
 - numeric types: integer and floating types
 - pointer types: any type of the form `T*`
@@ -211,7 +211,7 @@ Rule UT5: defaulting
     * `var x = expr` (Rule A1)
     * a variadic argument (`args : ...`)
     * the operand of `typeof`, `sizeof(expr)`, `alignof(expr)`
-    * the argument of `intcast`, `floatcast`, `bitcast`, `ptrcast` (Rule S5)
+    * the argument of `intcast`, `floatcast`, `bitcast` (Rule S5)
     * a `cast` argument that cannot be fitted to its target (Rule S5)
 - if the value is not representable in its default type, it is an error; there is no automatic promotion to a wider type (`var x = 3000000000` is an error; use a suffix or a type)
 - constant contexts consume an untyped value directly without defaulting: an array length requires a non-negative integer-like value; a `case` label is fitted to the type of its subject
@@ -373,8 +373,8 @@ Rule E1 (binary numeric operators): for operations `+` `-` `*` `/` `%` `&` `|` `
     * a constant shift count that is negative or not less than the bit width of the left operand is an error
 
 - an untyped operand is fitted to the type of the typed operand (Rule X1); if it is not representable, it is an error
-- mixed signed and unsigned typed operands are an error (Rule C3); an explicit cast is required
-- typed operands are evaluated in their own type; there is no promotion to a wider type before the operation. `a + b` with two `uint32` operands wraps at 32 bits
+- typed operands of different types are unified by Rule C14; if neither type converts to the other, it is an error and an explicit cast is required
+- the operation is performed in the unified type; there is no promotion beyond it. `a + b` with two `uint32` operands wraps at 32 bits
 
 Rule E1-PTR (pointer arithmetic integer operand):
 - applies to the integer operand in `ptr + int`, `int + ptr`, `ptr - int`
@@ -448,12 +448,18 @@ These rules govern typed values. Untyped values are not converted: they are fitt
 
 Rule C1: a value of type `T` can be implicitly converted to type `T` (identity conversion)
 
-Rule C2: integer widening with same signedness is allowed:
-- `int8` -> `int16` -> `int32` -> `int64` -> `isize`
-- `uint8` -> `uint16` -> `uint32` -> `uint64` -> `usize`
+Rule C2: integer widening with the same signedness is allowed, along these chains (and transitively):
+- `int8` -> `int16` -> `int32` -> `isize` -> `int64`
+- `uint8` -> `uint16` -> `uint32` -> `usize` -> `uint64`
+- never `int64` -> `isize` or `uint64` -> `usize`: it truncates on 32-bit targets
 
-Rule C3: no implicit conversions between signed and unsigned integers
-- this includes binary operands: `int32 + uint32` is an error
+Rule C3: conversions between signed and unsigned integers
+- unsigned -> signed is allowed only if the signed type is wider than the unsigned type on every target:
+    * `uint8` -> `int16`, `int32`, `isize`, `int64`
+    * `uint16` -> `int32`, `isize`, `int64`
+    * `uint32` -> `int64`
+- never `uint32` -> `isize` (equal width on 32-bit targets), and never from `uint64` or `usize` to any signed type
+- signed -> unsigned is never implicit
 
 Rule C4: no implicit conversions from floating-point to integer types
 
@@ -461,7 +467,9 @@ Rule C5: integer to floating-point conversions are allowed only when the integer
 - `int8`, `int16`, `uint8`, `uint16` -> `float32` or `float64`
 - `int32`, `uint32` -> `float64` only
 
-Rule C6: no implicit conversion between floating-point types (`float32` <-> `float64`)
+Rule C6: floating-point conversions
+- `float32` -> `float64` is allowed (lossless)
+- `float64` -> `float32` is never implicit
 
 Rule C7: no implicit conversions between pointer types except:
 - `T*` -> `void*` (widening to generic pointer)
@@ -492,6 +500,12 @@ Rule C13: no implicit conversion to or from `bool`
 - `bool` does not convert implicitly to integer types, and integers or pointers do not convert implicitly to `bool`
 - use `cast` (Rule S2) or an explicit comparison
 
+Rule C14: unification of typed operands
+- applies to the operands of binary operators other than shifts, and to the branches of a ternary
+- if the operand types differ and exactly one converts implicitly to the other (Rules C2, C3, C5, C6), both are converted to that type
+- if neither converts to the other (for example `int32` and `uint32`, `int8` and `uint8`, `int32` and `float32`), it is an error and an explicit cast is required
+- pointers are governed by Rule C7 and are not unified
+
 ### 12. Cast Type Hierarchy
 
 Viper provides four levels of type conversions:
@@ -499,7 +513,7 @@ Viper provides four levels of type conversions:
 #### Level 1: Implicit Conversions (automatic)
 
 - no cast required
-- governed by implicit conversion rules C1-C13 for typed values, and by fitting (UT4) for untyped values
+- governed by implicit conversion rules C1-C14 for typed values, and by fitting (UT4) for untyped values
 - only fully safe, lossless conversions
 
 #### Level 2: Explicit Conversions
@@ -517,44 +531,50 @@ Rule S2: `cast` is valid for:
 Rule S3: `cast` preserves value semantics where possible, with predictable behavior for edge cases
 
 Rule S4: `cast` is not valid for any conversion that reinterprets memory or changes pointer provenance
-- `void*` to `T*`, removing `const`, and array to pointer require `ptrcast`
+- `void*` to `T*`, removing `const`, and array to pointer require `ptrcast`; pointer to integer requires `bitcast`
 
 Rule S5: casts of untyped values
 - `cast(T, v)` first tries to fit `v` to `T` (Rule UT4): `uint8(200)` is valid, `uint8(300)` is an error
 - if `v` cannot be fitted to `T` by kind (for example `bool(1)`), `v` takes its default type and the normal rules of `cast` apply
-- `intcast`, `floatcast`, `bitcast`, `ptrcast` do not fit: `v` takes its default type first, then the cast applies. `intcast(uint8, 300)` yields 44, and `intcast(uint8, -1)` yields 255
+- `intcast`, `floatcast`, `bitcast` do not fit: `v` takes its default type first, then the cast applies. `intcast(uint8, 300)` yields 44, `intcast(uint8, -1)` yields 255, and `bitcast(float32, 0x3F800000)` yields 1.0
+- `ptrcast` fits an untyped integer-like source to `usize`: `ptrcast(uint32*, 0x4000)` is valid
 - the argument of a cast is never given an expected type by the cast
 
 #### Level 3: Specialized Conversions
 
 Syntax: `intcast(T, expr)`, `floatcast(T, expr)`, `bitcast(T, expr)`, `ptrcast(T, expr)`
 
-Rule U1: `intcast` — lossy integer conversions
-- converts between any integer types, including platform integer types
-- handles signed <-> unsigned conversions with wrap-around semantics
-- target type must be an integer or platform integer type
-- source type must be an integer or platform integer type
+Rule U0: destination kinds
+- the destination `T` of `intcast` must be an integer or platform integer type
+- the destination of `floatcast` must be a floating type
+- the destination of `ptrcast` must be a pointer type, including function pointer types
+- `bitcast` has no destination restriction; it requires identical sizes (Rule U4)
+- a destination of the wrong kind is an error, even if the source would be valid
 
-Rule U2: `floatcast` — float <-> integer conversions with truncation
-- converts between floating-point and integer types with truncation toward zero
-- handles overflow with platform-defined behavior
-- target type must be numeric
-- source type must be numeric
-- at least one of source or target must be a floating-point type
+Rule U1: `intcast` — lossy conversions to integers
+- source: any integer or platform integer type, or any floating type
+- integer source: wrap-around semantics; covers narrowing and signed <-> unsigned
+- floating source: truncation toward zero; the result is platform-defined if the value is out of range or NaN
+- `bool` and pointer sources are not accepted (use `cast` and `bitcast`)
 
-Rule U3: `ptrcast` — pointer and address conversions
-- converts between any pointer types, including `void*` to `T*` and `T*` to `void*`
-- removes or adds `const` on the pointee
-- converts between pointers and integer types
-- converts between function pointer types
-- converts an array to a pointer: `T[N]` or `T[]` -> `T*` yields the address of the first element, `const T[N]` -> `const T*`; any other pointer target type reinterprets that address
-- target or source must be a pointer type, an array type, or an integer type used as an address
+Rule U2: `floatcast` — lossy conversions to floating types
+- source: any integer, platform integer, or floating type
+- integer source: rounded to the nearest representable value
+- `float64` -> `float32`: rounded to the nearest value; a magnitude out of range becomes infinity
+
+Rule U3: `ptrcast` — pointer reinterpretation
+- source: any pointer type, any function pointer type, an array, or `usize`/`isize`
+- pointer -> pointer: includes `void*` <-> `T*`, and adding or removing `const` on the pointee
+- function pointer -> function pointer
+- array -> pointer: `T[N]` or `T[]` -> `T*` yields the address of the first element, `const T[N]` -> `const T*`; any other pointer target type reinterprets that address
+- `usize`/`isize` -> pointer: the integer is the address; other integer types need `intcast` first
+- pointer -> integer is not a `ptrcast`; use `bitcast` to `usize` or `isize`
 
 Rule U4: `bitcast` — raw bit reinterpretation
 - reinterprets the bit pattern of the source as the target type without any value conversion
 - source and target types must have identical size in bytes
 - the source must satisfy the alignment requirements of the target type
-- commonly used for type punning (e.g. `float32` <-> `uint32`)
+- commonly used for type punning (e.g. `float32` <-> `uint32`) and for pointer -> `usize`/`isize`
 
 #### Level 4: Assignment and Context Rules
 
@@ -572,7 +592,7 @@ Rule A1: for variable declarations
 Rule A2: for assignment `x = expr` where `x` has type `T`
 - `x` must be a non-`const` lvalue
 - `T` is the expected type of `expr` (Rule X1)
-- if `expr`'s type is not `T`, an implicit conversion must be valid by rules C1-C13
+- if `expr`'s type is not `T`, an implicit conversion must be valid by rules C1-C14
 - otherwise, an explicit cast of the appropriate level is required
 
 Rule A3: for compound assignment `x op= expr`
@@ -583,10 +603,11 @@ Rule A3: for compound assignment `x op= expr`
 ## Open Questions
 
 - enum types: should untyped integers fit them, or only enum members and `cast`?
+- char literals above 0x7F: code point or error? What is the value of `'€'`?
 - implementation limit of untyped integer and floating precision (at least 128 bits and `float64`?)
 - `def` with non-numeric constant expressions: strings, addresses of globals, arrays
-- `ptrcast` between pointers and integers: restrict the integer side to `usize`/`isize`?
 - runtime division by zero, and signed overflow: wrap (like unsigned) or undefined?
-- ternary with typed branches of different types: error, or widen?
+- `intcast` of an out-of-range floating value or NaN: platform-defined, saturating, or an error?
+- variadic arguments narrower than `int32` or `float32`: promoted as in C?
 - `T[]` flexible array in structs: can it be indexed directly, and is `lenof` defined for it?
 - `ptr - ptr` with different `const` qualification: allowed (current rule), but should it also require both to point into the same object?
