@@ -583,7 +583,6 @@ Rule A3: for compound assignment `x op= expr`
 ## Open Questions
 
 - enum types: should untyped integers fit them, or only enum members and `cast`?
-- char literals above 0x7F: code point or error? What is the value of `'€'`?
 - implementation limit of untyped integer and floating precision (at least 128 bits and `float64`?)
 - `def` with non-numeric constant expressions: strings, addresses of globals, arrays
 - `ptrcast` between pointers and integers: restrict the integer side to `usize`/`isize`?
